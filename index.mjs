@@ -4,15 +4,16 @@
 //   - 面板 API：https://apikey.casa/api/v1   （登录、key 管理、用量）
 //   - 网关 API：https://apikey.casa/v1        （OpenAI 兼容，模型列表也在这一侧）
 //
-// 这个插件做三件事：
+// 这个插件做四件事：
 //   1. 用邮箱 + 密码直接换面板 JWT（该站 Turnstile / 腾讯 / 阿里云验证码、TOTP 全部关闭，
 //      可纯 HTTP 登录）
-//   2. 登录后保证账号下有一把 magpie 专用的 API key，没有就自动建（已有则复用，不重建）
+//   2. 登录后找一把能用的 API key：扫描账号下所有 key 真探 /v1/models，有可用的就复用，
+//      一个都没有才新建一把 magpie-apikeycasa（不写死邮箱前缀，也不盲目重建）
 //   3. 用这把 key 拉 /v1/models，把模型清单交给 magpie
+//   4. 每日签到：签到入口是 /redeem 页面，接口在 /api/v1/redeem/checkin
 //
-// 说明：apikey.casa 目前没有每日签到功能（前端无签到入口、后端无 /api/checkin），
-// 因此本插件不提供 checkin 钩子。签到调度由 magpie 负责，插件只实现「怎么签」。
-// 若该站以后上线签到，再按 OmniAI 插件的方式补上即可。
+// 签到的调度由 magpie 负责（auth.checkin 钩子，每个北京日调一次），插件只实现
+// 「怎么签」，不做定时器。
 
 const PROVIDER = "apikeycasa";
 const DEFAULT_BASE = "https://apikey.casa";
@@ -172,21 +173,20 @@ async function createKey(panelBase, token, name, groupId) {
   return { key, record: data };
 }
 
-// 保证账号下有一把 magpie 专用的 key。
+// 找一把能用的 key。
 //
-// 只认 name 以 magpie- 开头的 key，不碰用户自己在面板里建的（那些可能绑着
-// 特定分组、有特殊用途）。没有才新建一把，并自动挂到第一个可用分组上。
+// 规则：扫描账号下所有 key（不局限名字前缀），逐个真探 /v1/models，第一个
+// 探测成功的就直接复用 —— 有可用的就绝不新建。只有一把都找不到时才新建一把
+// 固定名 magpie-apikeycasa 的 key，并自动挂到第一个可用分组上。
 //
 // 注意：面板里可能存在「分组已被删除」的 key —— status 仍是 active，但调用
-// 会返回 403 GROUP_DELETED，所以候选 key 必须真探一次 /v1/models。
+// 会返回 403 GROUP_DELETED，所以候选 key 必须真探一次 /v1/models，不能只看状态。
 async function ensureKey(panelBase, apiBase, token, email) {
   const { keys, total } = await listKeys(panelBase, token);
 
-  const own = keys.filter(
-    (r) => keyUsable(r) && /^magpie[-_]/i.test(String(r.name ?? "")),
-  );
-
-  for (const record of own) {
+  // 所有状态可用、且能真探 /v1/models 成功的 key，直接复用
+  const candidates = keys.filter((r) => keyUsable(r));
+  for (const record of candidates) {
     const k = keyString(record);
     try {
       const probe = await listModels(apiBase, k);
@@ -204,7 +204,7 @@ async function ensureKey(panelBase, apiBase, token, email) {
     }
   }
 
-  // 没有可用的 magpie 专用 key → 新建
+  // 没有任何可用 key → 新建一把固定名的 key
   let groupId = null;
   try {
     const groups = await listGroups(panelBase, token);
@@ -217,8 +217,8 @@ async function ensureKey(panelBase, apiBase, token, email) {
     groupId = null;
   }
 
-  const local = String(email ?? "user").split("@")[0].replace(/[^\w.-]/g, "") || "user";
-  const keyName = `magpie-${local}`;
+  // 固定名，不再用邮箱前缀（避免创建出 magpie-zarent 这类带个人信息的名字）
+  const keyName = "magpie-apikeycasa";
   const made = await createKey(panelBase, token, keyName, groupId);
   if (made.error) return { error: made.error };
 
@@ -448,6 +448,70 @@ export const ApikeycasaPlugin = async (input, options) => {
         const out = { plan: null, windows };
         if (Number.isFinite(balance)) out.balance = `${balance.toFixed(2)} ${unit}`;
         return out;
+      },
+
+      // 每日签到。
+      //
+      // apikey.casa 的签到入口是 /redeem 页面（CharityPanel），走面板 API：
+      //   GET  /api/v1/redeem/checkin → { checked_in, reward }
+      //   POST /api/v1/redeem/checkin → { checked_in, reward }
+      // 鉴权用面板 access_token（和 key 管理同一套 JWT）。按北京时间每天一次，
+      // reward<=0 表示站点未开启签到。
+      async checkin(getAuth) {
+        const auth = await getAuth();
+        const token = String(
+          auth?.metadata?.accessToken ?? auth?.access ?? auth?.accessToken ?? "",
+        ).trim();
+        if (!token) {
+          return { outcome: "failed", message: "未登录，无法签到（先 magpie plugin login apikeycasa）" };
+        }
+
+        let status;
+        try {
+          const r = await httpJson(`${panelBase}/redeem/checkin`, { token });
+          if (!r.ok) {
+            return { outcome: "failed", message: `读取签到状态失败：${errText(r)}` };
+          }
+          status = unwrap(r.json) ?? {};
+        } catch (err) {
+          return { outcome: "failed", message: `无法访问签到接口：${String(err?.message ?? err)}` };
+        }
+
+        const reward = Number(status.reward);
+
+        if (status.checked_in === true) {
+          return {
+            outcome: "done",
+            message: "今日已签到",
+          };
+        }
+
+        // reward<=0 表示签到未开启，没必要 POST
+        if (Number.isFinite(reward) && reward <= 0) {
+          return { outcome: "inactive", message: "APIKey.Casa 当前未开启每日签到" };
+        }
+
+        let claimed;
+        try {
+          const r = await httpJson(`${panelBase}/redeem/checkin`, { method: "POST", token });
+          if (!r.ok) {
+            const msg = errText(r);
+            if (/已签|already|重复/i.test(msg)) {
+              return { outcome: "done", message: `今日已签到（${msg}）` };
+            }
+            return { outcome: "failed", message: `签到失败：${msg}` };
+          }
+          claimed = unwrap(r.json) ?? {};
+        } catch (err) {
+          return { outcome: "failed", message: `签到请求失败：${String(err?.message ?? err)}` };
+        }
+
+        const amount = Number(claimed.reward);
+        return {
+          outcome: "claimed",
+          ...(Number.isFinite(amount) && amount > 0 ? { credit: amount } : {}),
+          message: `签到成功，获得 $${Number.isFinite(amount) ? amount.toFixed(2) : "?"} 额度`,
+        };
       },
     },
 
