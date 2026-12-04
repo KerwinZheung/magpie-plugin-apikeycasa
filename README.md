@@ -5,14 +5,13 @@ magpie 的 provider 插件，对接 [APIKey.Casa（福利站，apikey.casa）](h
 ## 功能
 
 - **邮箱密码登录**：用站点账号密码直接换面板 JWT。该站未开启 Turnstile / 腾讯验证码 / 阿里云验证码 / TOTP，可纯 HTTP 登录。
-- **自动创建 key 到 magpie**：登录后保证账号下有一把 `magpie-` 前缀的专用 API key。
-  - 已有可用的 `magpie-*` key 就**复用，不重建**（并会真探 `/v1/models` 确认 key 确实可用）。
-  - 没有才新建一把，并自动挂到第一个可用分组。
-  - 不会碰你自己在面板里手动创建的 key。
+- **复用 / 创建 key**：登录后扫描账号下**所有** key，逐个真探 `/v1/models`，第一个能用的就直接复用——**有可用的绝不新建、不重建**。
+  - 一把都找不到时才新建一把固定名 `magpie-apikeycasa` 的 key，并自动挂到第一个可用分组。
+  - 名字不带邮箱前缀，不会创建出 `magpie-zarent` 这类带个人信息的 key。
+  - 状态 active 但分组已删除的 key（调用返回 `403 GROUP_DELETED`）会被真探排除，不会误用。
 - **同步模型列表**：登录后用这把 key 拉网关 `/v1/models`，把模型清单交给 magpie。
 - **余额显示**：从 `/auth/me` 读取余额和并发上限。
-
-> 说明：apikey.casa 目前**没有每日签到功能**（前端无签到入口、后端无签到接口），因此本插件不提供签到能力。
+- **每日签到**：签到入口是 `/redeem` 页面，接口 `GET/POST /api/v1/redeem/checkin`，按北京时间每天一次，奖励计入余额。已接入 magpie 的 `auth.checkin` 钩子，开启自动签到后每个北京时间日自动签到一次。
 
 ## 安装
 
@@ -46,6 +45,8 @@ magpie provider test apikeycasa
   - `GET /keys?page=1&page_size=200` → key 列表（分页接口）
   - `POST /keys` body `{ name, group_id }` → 新建 key
   - `GET /groups/available` → 可用分组
+  - `GET /redeem/checkin` → `{ checked_in, reward }` 签到状态
+  - `POST /redeem/checkin` → 执行签到，返回 `{ checked_in, reward }`
 - 网关 API：`https://apikey.casa/v1`
   - `GET /v1/models`（Bearer key）→ 模型列表
 
