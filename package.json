@@ -1,0 +1,41 @@
+{
+  "name": "magpie-plugin-apikeycasa",
+  "version": "0.1.0",
+  "description": "magpie provider plugin: APIKey.Casa (apikey.casa) OpenAI 兼容网关，支持邮箱密码登录、自动创建 API key 到 magpie、同步模型列表",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "README.md",
+    "LICENSE",
+    "icon.svg"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "apikeycasa",
+    "apikey.casa",
+    "provider",
+    "openai",
+    "sub2api"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KerwinZheung/magpie-plugin-apikeycasa.git"
+  },
+  "bugs": {
+    "url": "https://github.com/KerwinZheung/magpie-plugin-apikeycasa/issues"
+  },
+  "homepage": "https://github.com/KerwinZheung/magpie-plugin-apikeycasa#readme",
+  "magpie": {
+    "icon": "https://raw.githubusercontent.com/KerwinZheung/magpie-plugin-apikeycasa/main/icon.svg",
+    "name": "APIKey.Casa",
+    "summary": {
+      "en": "APIKey.Casa (apikey.casa) OpenAI-compatible gateway: email/password sign-in, automatic API key provisioning and model sync.",
+      "zh": "APIKey.Casa（apikey.casa）OpenAI 兼容网关：邮箱密码登录，自动创建 API key 到 magpie，并同步模型列表。"
+    },
+    "maxConcurrency": 4,
+    "options": {}
+  }
+}
