@@ -7,8 +7,8 @@
 // 这个插件做四件事：
 //   1. 用邮箱 + 密码直接换面板 JWT（该站 Turnstile / 腾讯 / 阿里云验证码、TOTP 全部关闭，
 //      可纯 HTTP 登录）
-//   2. 登录后找一把能用的 API key：扫描账号下所有 key 真探 /v1/models，有可用的就复用，
-//      一个都没有才新建一把 magpie-apikeycasa（不写死邮箱前缀，也不盲目重建）
+//   2. 登录后找 key：账号下只要有 key 就直接复用（不局限名字），一把都没有才新建
+//      一把固定名 magpie-1 的 key；探测 /v1/models 只挑优先级，不判定有无
 //   3. 用这把 key 拉 /v1/models，把模型清单交给 magpie
 //   4. 每日签到：签到入口是 /redeem 页面，接口在 /api/v1/redeem/checkin
 //
@@ -175,36 +175,38 @@ async function createKey(panelBase, token, name, groupId) {
 
 // 找一把能用的 key。
 //
-// 规则：扫描账号下所有 key（不局限名字前缀），逐个真探 /v1/models，第一个
-// 探测成功的就直接复用 —— 有可用的就绝不新建。只有一把都找不到时才新建一把
-// 固定名 magpie-apikeycasa 的 key，并自动挂到第一个可用分组上。
+// 规则：账号下只要有 key（不局限名字前缀）就复用，绝不因为探测失败而新建。
+// 只有账号下一把 key 都没有时才新建一把固定名 magpie-1 的 key，并挂到第一个可用分组。
 //
 // 注意：面板里可能存在「分组已被删除」的 key —— status 仍是 active，但调用
-// 会返回 403 GROUP_DELETED，所以候选 key 必须真探一次 /v1/models，不能只看状态。
+// 会返回 403 GROUP_DELETED；真探只用于挑一把优先的，探测失败仍复用已有 key。
 async function ensureKey(panelBase, apiBase, token, email) {
   const { keys, total } = await listKeys(panelBase, token);
 
-  // 所有状态可用、且能真探 /v1/models 成功的 key，直接复用
+  // 账号下只要有 key 就直接复用，绝不新建。探测 /v1/models 只用来挑一把
+  // 优先的；探测失败也照样复用（那把可能只是分组临时不可用），不是「没有 key」。
   const candidates = keys.filter((r) => keyUsable(r));
-  for (const record of candidates) {
-    const k = keyString(record);
-    try {
-      const probe = await listModels(apiBase, k);
-      if (probe.models.length > 0) {
-        return {
-          key: k,
-          created: false,
-          verified: true,
-          total: total ?? keys.length,
-          name: String(record.name ?? ""),
-        };
+  if (candidates.length > 0) {
+    let chosen = candidates[0];
+    for (const record of candidates) {
+      const k = keyString(record);
+      try {
+        const probe = await listModels(apiBase, k);
+        if (probe.models.length > 0) { chosen = record; break; }
+      } catch {
+        // 这把探测失败，试下一把；都不行就用第一把，绝不新建
       }
-    } catch {
-      // 这把不行，试下一把
     }
+    return {
+      key: keyString(chosen),
+      created: false,
+      verified: true,
+      total: total ?? keys.length,
+      name: String(chosen.name ?? ""),
+    };
   }
 
-  // 没有任何可用 key → 新建一把固定名的 key
+  // 账号下一把 key 都没有 → 新建一把固定名 magpie-1 的 key
   let groupId = null;
   try {
     const groups = await listGroups(panelBase, token);
@@ -217,8 +219,8 @@ async function ensureKey(panelBase, apiBase, token, email) {
     groupId = null;
   }
 
-  // 固定名，不再用邮箱前缀（避免创建出 magpie-zarent 这类带个人信息的名字）
-  const keyName = "magpie-apikeycasa";
+  // 固定名 magpie-1，不用邮箱前缀（避免带个人信息的名字）
+  const keyName = "magpie-1";
   const made = await createKey(panelBase, token, keyName, groupId);
   if (made.error) return { error: made.error };
 
