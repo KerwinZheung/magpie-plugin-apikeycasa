@@ -300,6 +300,67 @@ function buildModelMap(ids) {
 export const ApikeycasaPlugin = async (input, options) => {
   const baseUrl = String(options?.baseUrl ?? DEFAULT_BASE).replace(/\/+$/, "");
   const panelBase = `${baseUrl}/api/v1`;
+
+  // --- sign-in renewal fix -------------------------------------------------
+  // Sub2API rotates refresh tokens on every refresh. Spending one without
+  // storing the new pair turns every later renewal into REFRESH_TOKEN_INVALID.
+  const persistRefreshed = async (auth, next) => {
+    if (!next?.access_token || !auth) return;
+    const updated = {
+      ...auth,
+      metadata: {
+        ...(auth?.metadata ?? {}),
+        accessToken: next.access_token,
+        refreshToken: next.refresh_token || auth?.metadata?.refreshToken || "",
+      },
+    };
+    let last;
+    for (let i = 0; i < 3; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 100 * i));
+      try {
+        if (typeof input?.client?.auth?.set === "function") {
+          await input.client.auth.set({ path: { id: PROVIDER }, body: updated });
+          return;
+        }
+        if (typeof input?.setAuth === "function") {
+          await input.setAuth(updated);
+          return;
+        }
+        if (typeof input?.auth?.set === "function") {
+          await input.auth.set({ path: { id: PROVIDER }, body: updated });
+          return;
+        }
+      } catch (e) { last = e; }
+    }
+    try {
+      await input?.client?.app?.log?.({
+        body: { service: PROVIDER, level: "error",
+          message: `saving renewed panel token: ${last?.message ?? last}` },
+      });
+    } catch {}
+  };
+
+  const isPanelTokenExpired = (token) => {
+    try {
+      const p = String(token).split(".")[1];
+      if (!p) return true;
+      const payload = JSON.parse(Buffer.from(p, "base64url").toString());
+      return payload.exp ? Date.now() >= payload.exp * 1000 - 60_000 : true;
+    } catch { return true; }
+  };
+
+  const ensureFreshPanelAuth = async (auth) => {
+    const md = auth?.metadata ?? {};
+    const access = String(md.accessToken ?? auth?.access ?? auth?.accessToken ?? "").trim();
+    const refresh = String(md.refreshToken ?? "").trim();
+    if (!access || !refresh || !isPanelTokenExpired(access)) return auth;
+    const next = await refreshSession(panelBase, refresh);
+    if (!next?.access_token) return auth;
+    await persistRefreshed(auth, next);
+    return { ...auth, metadata: { ...md,
+      accessToken: next.access_token,
+      refreshToken: next.refresh_token || refresh } };
+  };
   const apiBase = `${baseUrl}/v1`;
 
   return {
@@ -421,12 +482,18 @@ export const ApikeycasaPlugin = async (input, options) => {
             if (next?.access_token) {
               token = next.access_token;
               me = await currentUser(panelBase, token);
+              // one-shot refresh token: persist the rotated pair
+              await persistRefreshed(auth, next);
             }
           } catch {
             me = null;
           }
         }
-        if (!me) return { windows: [] };
+        if (!me) {
+          // the panel session is gone and could not be renewed: ask for a
+          // fresh sign-in rather than silently showing nothing.
+          return { windows: [], error: "登录已过期，请重新登录", signIn: "expired" };
+        }
 
         const windows = [];
         const balance = Number(me.balance ?? me.quota?.remaining ?? me.wallet?.balance);
@@ -457,8 +524,42 @@ export const ApikeycasaPlugin = async (input, options) => {
       //   POST /api/v1/redeem/checkin → { checked_in, reward }
       // 鉴权用面板 access_token（和 key 管理同一套 JWT）。按北京时间每天一次，
       // reward<=0 表示站点未开启签到。
+      // magpie renews the panel session before the JWT expires and writes
+      // the returned sign-in back, so one-shot refresh tokens stay usable.
+      refreshLead: 5 * 60 * 1000,
+      async refresh(stored) {
+        const refreshToken = String(stored?.metadata?.refreshToken ?? stored?.refresh ?? "").trim();
+        const signInExpired = () => {
+          const e = new Error("登录已过期，请重新登录");
+          e.signIn = "expired";
+          return e;
+        };
+        if (!refreshToken) throw signInExpired();
+        const r = await httpJson(`${panelBase}/auth/refresh`, {
+          method: "POST",
+          body: { refresh_token: refreshToken },
+        });
+        if (!r.ok) {
+          // 400/401/403: the refresh token itself is spent -> ask to sign in
+          // again. Anything else (network, 5xx) is transient: leave it alone.
+          if (r.status === 400 || r.status === 401 || r.status === 403) throw signInExpired();
+          return {};
+        }
+        const data = unwrap(r.json) ?? {};
+        if (!data.access_token) return {};
+        return {
+          ...stored,
+          metadata: {
+            ...(stored?.metadata ?? {}),
+            accessToken: data.access_token,
+            refreshToken: data.refresh_token || refreshToken,
+          },
+        };
+      },
+
       async checkin(getAuth) {
-        const auth = await getAuth();
+        let auth = await getAuth();
+        try { auth = (await ensureFreshPanelAuth(auth)) || auth; } catch {}
         const token = String(
           auth?.metadata?.accessToken ?? auth?.access ?? auth?.accessToken ?? "",
         ).trim();
@@ -470,7 +571,11 @@ export const ApikeycasaPlugin = async (input, options) => {
         try {
           const r = await httpJson(`${panelBase}/redeem/checkin`, { token });
           if (!r.ok) {
-            return { outcome: "failed", message: `读取签到状态失败：${errText(r)}` };
+            const em = errText(r);
+            if (/expired|过期|401|invalid token/i.test(String(em))) {
+              return { outcome: "failed", message: `登录已过期，请重新登录（magpie plugin login ${PROVIDER}）` };
+            }
+            return { outcome: "failed", message: `读取签到状态失败：${em}` };
           }
           status = unwrap(r.json) ?? {};
         } catch (err) {
