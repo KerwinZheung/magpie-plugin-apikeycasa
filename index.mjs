@@ -15,6 +15,8 @@
 // 签到的调度由 magpie 负责（auth.checkin 钩子，每个北京日调一次），插件只实现
 // 「怎么签」，不做定时器。
 
+import { limitFor, DEFAULT_CONTEXT, DEFAULT_OUTPUT } from "./contexts.mjs";
+
 const PROVIDER = "apikeycasa";
 const DEFAULT_BASE = "https://apikey.casa";
 
@@ -270,11 +272,11 @@ function isClaude(id) {
 }
 
 // magpie 的 models 钩子读的是内部形状：能力放 capabilities，发给厂商的名字放 api.id
-function modelEntry(id) {
+function modelEntry(id, context = DEFAULT_CONTEXT) {
   return {
     id,
     name: id,
-    limit: { context: 200000, output: 32000 },
+    limit: { context, output: DEFAULT_OUTPUT },
     reasoning: true,
     tool_call: true,
     modalities: { input: ["text"] },
@@ -291,9 +293,13 @@ function modelEntry(id) {
   };
 }
 
-function buildModelMap(ids) {
+function buildModelMap(ids, provider = null, limits = {}) {
   const out = {};
-  for (const id of ids) out[id] = modelEntry(id);
+  for (const id of ids) {
+    // magpie 里你设的（单模型或 provider/*）优先；没设时 200K 默认（contexts.mjs）
+    const { context } = limitFor(provider, id, id, limits);
+    out[id] = modelEntry(id, context);
+  }
   return out;
 }
 
@@ -302,6 +308,12 @@ function buildModelMap(ids) {
 export const ApikeycasaPlugin = async (input, options) => {
   const baseUrl = String(options?.baseUrl ?? DEFAULT_BASE).replace(/\/+$/, "");
   const panelBase = `${baseUrl}/api/v1`;
+  // 插件选项的默认上下文（magpie 的用户设置在 models 钩子里经 provider 读，优先级更高）
+  const limits = {
+    contextWindow: options?.contextWindow,
+    outputWindow: options?.outputWindow,
+    contexts: options?.contexts,
+  };
 
   // --- sign-in renewal fix -------------------------------------------------
   // Sub2API rotates refresh tokens on every refresh. Spending one without
@@ -633,7 +645,7 @@ export const ApikeycasaPlugin = async (input, options) => {
         try {
           const { models } = await listModels(apiBase, key);
           if (!models.length) return provider.models;
-          return buildModelMap(models);
+          return buildModelMap(models, provider, limits);
         } catch {
           return provider.models;
         }
