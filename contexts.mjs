@@ -1,3 +1,20 @@
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+// Some Magpie hosts pass only catalog fields. Read one snapshot per catalog,
+// never write the settings or retain any unrelated provider fields.
+export function withWindows(provider, id, root = process.env.XDG_CONFIG_HOME || join(homedir(), '.config')) {
+  const live = provider?.contexts;
+  if (live && typeof live === 'object' && Object.keys(live).length) return provider;
+  try {
+    const file = join(root, 'magpie', 'providers.json');
+    const saved = JSON.parse(readFileSync(file, 'utf8')).providers?.find(p => p.id === id)?.contexts;
+    if (saved && typeof saved === 'object') return { ...provider, contexts: saved };
+  } catch { /* No saved settings or a concurrent write: use plugin defaults. */ }
+  return provider;
+}
+
 // 共用：上下文窗口解析。
 //
 // 规则（对应 magpie 的 windowIn）：

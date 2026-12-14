@@ -15,7 +15,7 @@
 // 签到的调度由 magpie 负责（auth.checkin 钩子，每个北京日调一次），插件只实现
 // 「怎么签」，不做定时器。
 
-import { limitFor, DEFAULT_CONTEXT, DEFAULT_OUTPUT } from "./contexts.mjs";
+import { limitFor, withWindows, DEFAULT_CONTEXT, DEFAULT_OUTPUT } from "./contexts.mjs";
 
 const PROVIDER = "apikeycasa";
 const DEFAULT_BASE = "https://apikey.casa";
@@ -294,6 +294,7 @@ function modelEntry(id, context = DEFAULT_CONTEXT) {
 }
 
 function buildModelMap(ids, provider = null, limits = {}) {
+  provider = withWindows(provider, PROVIDER);
   const out = {};
   for (const id of ids) {
     // magpie 里你设的（单模型或 provider/*）优先；没设时 200K 默认（contexts.mjs）

@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-apikeycasa",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "magpie provider plugin: APIKey.Casa (apikey.casa) OpenAI 兼容网关，支持邮箱密码登录、自动创建 API key 到 magpie、同步模型列表",
   "type": "module",
   "main": "./index.mjs",
